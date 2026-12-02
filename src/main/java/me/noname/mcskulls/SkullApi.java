@@ -34,6 +34,7 @@ public final class SkullApi {
         String database = plugin.getConfig().getString("Database");
         String host = plugin.getConfig().getString("Host");
 
+
         if (mysql) {
             this.url = "jdbc:mysql://" + host + ":3306/" + database;
         } else {

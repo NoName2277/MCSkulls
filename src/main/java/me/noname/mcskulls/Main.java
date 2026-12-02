@@ -17,6 +17,7 @@ public final class Main extends JavaPlugin implements Listener {
     private SkullApi skull;
 
     public void onEnable() {
+
         saveDefaultConfig();
         try {
             if (!getDataFolder().exists()) {
