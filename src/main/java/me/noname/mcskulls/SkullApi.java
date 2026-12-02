@@ -7,122 +7,162 @@ import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
 
 import java.sql.*;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class SkullApi {
 
+    private static final String TABLE = "mcskulls_players";
+
+    private final Main plugin;
+    private final boolean mysql;
+    private final String url;
+    private final String login;
+    private final String password;
+
     private Connection connection;
 
-    public SkullApi(String path) throws SQLException {
-        connection = DriverManager.getConnection("jdbc:sqlite:" + path);
+    private final Map<UUID, Boolean> skullCache = new ConcurrentHashMap<>();
+
+    public SkullApi(String path, Main plugin) throws SQLException {
+        this.plugin = plugin;
+
+        this.mysql = plugin.getConfig().getBoolean("Mysql", false);
+        this.login = plugin.getConfig().getString("User");
+        this.password = plugin.getConfig().getString("Password");
+        String database = plugin.getConfig().getString("Database");
+        String host = plugin.getConfig().getString("Host");
+
+        if (mysql) {
+            this.url = "jdbc:mysql://" + host + ":3306/" + database;
+        } else {
+            this.url = "jdbc:sqlite:" + path;
+        }
+
+        connect();
+
         try (Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE IF NOT EXISTS players (" +
-                    "uuid TEXT PRIMARY KEY, " +
-                    "username TEXT NOT NULL, " +
-                    "skull BOOLEAN NOT NULL DEFAULT false, " +
-                    "dead BOOLEAN NOT NULL DEFAULT false)");
+            statement.execute("CREATE TABLE IF NOT EXISTS " + TABLE + " (" +
+                    "uuid VARCHAR(36) PRIMARY KEY, " +
+                    "username VARCHAR(16) NOT NULL, " +
+                    "skull BOOLEAN NOT NULL DEFAULT FALSE, " +
+                    "dead BOOLEAN NOT NULL DEFAULT FALSE)");
+        }
+    }
+
+    private void connect() throws SQLException {
+        if (mysql) {
+            connection = DriverManager.getConnection(url, login, password);
+        } else {
+            connection = DriverManager.getConnection(url);
+        }
+    }
+
+    /** Zwraca zywe polaczenie, w razie potrzeby laczy sie ponownie (np. po wait_timeout w MySQL). */
+    private Connection con() throws SQLException {
+        if (connection == null || connection.isClosed() || !connection.isValid(2)) {
+            connect();
+        }
+        return connection;
+    }
+
+    public void closeCon() throws SQLException {
+        skullCache.clear();
+        if (connection != null && !connection.isClosed()) {
+            connection.close();
+        }
+    }
+
+    public boolean playerExists(OfflinePlayer player) throws SQLException {
+        try (PreparedStatement ps = con().prepareStatement("SELECT 1 FROM " + TABLE + " WHERE uuid = ?")) {
+            ps.setString(1, player.getUniqueId().toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    public void addPlayer(OfflinePlayer player) throws SQLException {
+        try (PreparedStatement ps = con().prepareStatement("INSERT INTO " + TABLE + " (uuid, username) VALUES (?, ?)")) {
+            ps.setString(1, player.getUniqueId().toString());
+            ps.setString(2, player.getName() == null ? "unknown" : player.getName());
+            ps.executeUpdate();
+        }
+    }
+
+    private void ensurePlayer(OfflinePlayer player) throws SQLException {
+        if (!playerExists(player)) {
+            addPlayer(player);
         }
     }
 
     public boolean isPlayerDead(OfflinePlayer player) throws SQLException {
-        try (PreparedStatement preparedStatement = connection.prepareStatement("SELECT dead FROM players WHERE uuid = ?")) {
-            preparedStatement.setString(1, player.getUniqueId().toString());
-            ResultSet resultSet = preparedStatement.executeQuery();
-            return resultSet.next() && resultSet.getBoolean("dead");
+        try (PreparedStatement ps = con().prepareStatement("SELECT dead FROM " + TABLE + " WHERE uuid = ?")) {
+            ps.setString(1, player.getUniqueId().toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean("dead");
+            }
         }
     }
 
     public void markPlayerDead(OfflinePlayer player) throws SQLException {
-        if (!playerExists(player)) {
-            addPlayer(player);
-        }
-
-        try (PreparedStatement preparedStatement = connection.prepareStatement("UPDATE players SET dead = ? WHERE uuid = ?")) {
-            preparedStatement.setBoolean(1, true);
-            preparedStatement.setString(2, player.getUniqueId().toString());
-            preparedStatement.executeUpdate();
-        }
+        setDead(player, true);
     }
 
     public void unmarkPlayerDead(OfflinePlayer player) throws SQLException {
         if (!playerExists(player)) {
             return;
         }
+        setDead(player, false);
+    }
 
-        try (PreparedStatement preparedStatement = connection.prepareStatement("UPDATE players SET dead = ? WHERE uuid = ?")) {
-            preparedStatement.setBoolean(1, false);
-            preparedStatement.setString(2, player.getUniqueId().toString());
-            preparedStatement.executeUpdate();
+    private void setDead(OfflinePlayer player, boolean dead) throws SQLException {
+        ensurePlayer(player);
+        try (PreparedStatement ps = con().prepareStatement("UPDATE " + TABLE + " SET dead = ? WHERE uuid = ?")) {
+            ps.setBoolean(1, dead);
+            ps.setString(2, player.getUniqueId().toString());
+            ps.executeUpdate();
         }
     }
 
-
-    public void closeCon() throws SQLException{
-        if(connection != null && ! connection.isClosed()){
-            connection.close();
+    public void setPlayerSkull(OfflinePlayer player, boolean skull) throws SQLException {
+        ensurePlayer(player);
+        try (PreparedStatement ps = con().prepareStatement("UPDATE " + TABLE + " SET skull = ? WHERE uuid = ?")) {
+            ps.setBoolean(1, skull);
+            ps.setString(2, player.getUniqueId().toString());
+            ps.executeUpdate();
         }
-    }
-
-    public void addPlayer(OfflinePlayer player) throws SQLException {
-        try (PreparedStatement preparedStatement = connection.prepareStatement("INSERT INTO players (uuid, username) VALUES (?, ?)")) {
-            preparedStatement.setString(1, player.getUniqueId().toString());
-            preparedStatement.setString(2, player.getName());
-            preparedStatement.executeUpdate();
-        }
-    }
-
-    public boolean playerExists(OfflinePlayer player) throws SQLException {
-        try (PreparedStatement preparedStatement = connection.prepareStatement("SELECT * FROM players WHERE uuid = ?")) {
-            preparedStatement.setString(1, player.getUniqueId().toString());
-            ResultSet resultSet = preparedStatement.executeQuery();
-            return resultSet.next();
-        }
-    }
-
-    public void setPlayerSkull(OfflinePlayer player, boolean skull) throws SQLException{
-        if (!playerExists(player)){
-            addPlayer(player);
-        }
-
-        try (PreparedStatement preparedStatement = connection.prepareStatement("UPDATE players SET skull = ? WHERE uuid = ?")) {
-            preparedStatement.setBoolean(1, skull);
-            preparedStatement.setString(2, player.getUniqueId().toString());
-            preparedStatement.executeUpdate();
-        }
+        skullCache.put(player.getUniqueId(), skull);
     }
 
     public boolean getPlayerSkull(OfflinePlayer player) throws SQLException {
-
-        try (PreparedStatement preparedStatement = connection.prepareStatement("SELECT skull FROM players WHERE uuid = ?")) {
-            preparedStatement.setString(1, player.getUniqueId().toString());
-            ResultSet resultSet = preparedStatement.executeQuery();
-            if (resultSet.next()) {
-                return resultSet.getBoolean("skull");
-            } else {
-                return false;
+        try (PreparedStatement ps = con().prepareStatement("SELECT skull FROM " + TABLE + " WHERE uuid = ?")) {
+            ps.setString(1, player.getUniqueId().toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getBoolean("skull");
             }
         }
     }
 
-    public boolean hasSkull(OfflinePlayer player){
+    /** Korzysta z cache, wiec jest bezpieczne do wolania z placeholdera. */
+    public boolean hasSkull(OfflinePlayer player) {
+        Boolean cached = skullCache.get(player.getUniqueId());
+        if (cached != null) {
+            return cached;
+        }
         try {
-            boolean isSkull = getPlayerSkull(player);
-            if (isSkull) {
-                return true;
-            } else {
-                return false;
-            }
+            boolean value = getPlayerSkull(player);
+            skullCache.put(player.getUniqueId(), value);
+            return value;
         } catch (SQLException e) {
-            e.printStackTrace();
+            plugin.getLogger().severe("Blad SQL (hasSkull): " + e.getMessage());
+            return false;
         }
-        return false;
     }
 
-
-    public String tab(OfflinePlayer player){
-        if(hasSkull(player)){
-            return "§f☠";
-        }
-        return " ";
+    public String tab(OfflinePlayer player) {
+        return hasSkull(player) ? "§f☠" : " ";
     }
 
     public void giveSkull(OfflinePlayer player) throws SQLException {
@@ -141,24 +181,27 @@ public final class SkullApi {
 
     public void updateTabList(Player player) {
         Scoreboard scoreboard = Bukkit.getScoreboardManager().getMainScoreboard();
-        Team currentTeam = scoreboard.getEntryTeam(player.getName());
-        if (currentTeam != null) {
+
+        Team current = scoreboard.getEntryTeam(player.getName());
+        if (current != null && !current.getName().startsWith("mcs_")) {
             return;
         }
-        Team team = scoreboard.getTeam("skull_team");
+
+        Team skullTeam = getOrCreateTeam(scoreboard, "mcs_skull", " §f☠");
+        Team plainTeam = getOrCreateTeam(scoreboard, "mcs_plain", "");
+
+        (hasSkull(player) ? skullTeam : plainTeam).addEntry(player.getName());
+    }
+
+    private Team getOrCreateTeam(Scoreboard scoreboard, String name, String suffix) {
+        Team team = scoreboard.getTeam(name);
         if (team == null) {
-            team = scoreboard.registerNewTeam("skull_team");
+            team = scoreboard.registerNewTeam(name);
             team.setOption(Team.Option.NAME_TAG_VISIBILITY, Team.OptionStatus.ALWAYS);
             team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
             team.setOption(Team.Option.DEATH_MESSAGE_VISIBILITY, Team.OptionStatus.NEVER);
         }
-        if (hasSkull(player)) {
-            team.setSuffix(" §f☠");
-        } else {
-            team.setSuffix("");
-        }
-        team.addEntry(player.getName());
-        player.setScoreboard(scoreboard);
+        team.setSuffix(suffix);
+        return team;
     }
-
 }

@@ -17,11 +17,12 @@ public final class Main extends JavaPlugin implements Listener {
     private SkullApi skull;
 
     public void onEnable() {
+        saveDefaultConfig();
         try {
             if (!getDataFolder().exists()) {
                 getDataFolder().mkdir();
             }
-            skull = new SkullApi(getDataFolder().getAbsolutePath() + "/skull.db");
+            skull = new SkullApi(getDataFolder().getAbsolutePath() + "/skull.db", this);
 
             SkullPlaceholder skullPlaceholder = new SkullPlaceholder(skull);
             skullPlaceholder.register();
@@ -42,7 +43,7 @@ public final class Main extends JavaPlugin implements Listener {
             getCommand("czaszki").setExecutor(new SkullCommand(skull));
             getCommand("czaszki").setTabCompleter(new SkullCommand(skull));
             getConfig().options().copyDefaults(true);
-            saveDefaultConfig();
+
         } catch (SQLException e) {
             e.printStackTrace();
         }
